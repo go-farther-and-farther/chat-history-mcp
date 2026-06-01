@@ -38,7 +38,7 @@ DEFAULTS = {
     "chat_model": None,
     "embed_model": "text-embedding-bge-small-zh-v1.5",
     "knowledge_dir": "knowledge",
-    "chunk_size": 400,
+    "chunk_size": 500,
     "chunk_overlap": 50,
     "include_assistant": False,
     "top_k": 3,
@@ -184,7 +184,8 @@ class VectorStore:
         """Truncate long messages, keeping head and tail."""
         if len(text) <= max_len:
             return text
-        return text[:200] + f"...{len(text) - 400} chars..." + text[-200:]
+        half = max_len // 2
+        return text[:half] + f"...{len(text) - max_len} chars..." + text[-half:]
 
     def _filter_msgs(self, msgs):
         """Filter out noise messages from a list, truncate long ones."""
@@ -419,6 +420,9 @@ class BM25Search:
 
 kw_search = BM25Search()
 
+# Session dedup: track returned chunks
+_seen_keys: set = set()
+
 
 def _normalize(results):
     """Min-Max normalize scores to [0, 1]."""
@@ -439,6 +443,7 @@ def _normalize(results):
 def search_docs(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
     """Search the knowledge base. Modes: hybrid, keyword, semantic."""
     top_k = max(1, min(top_k, 30))
+    RRF_K = 5
 
     def _body(t): return t.split("\n", 1)[-1] if "\n" in t else t
 
@@ -447,41 +452,63 @@ def search_docs(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
     elif mode == "semantic":
         results = store.search(query, top_k)
     else:
-        # hybrid: proportional split, search extra to compensate for duplicates
+        # Reciprocal Rank Fusion: score = Σ (weight / (k + rank))
         bm25_w = cfg.get("bm25_weight", 1)
         vector_w = cfg.get("vector_weight", 1)
-        total_w = bm25_w + vector_w
-        bm25_count = max(1, round(top_k * bm25_w / total_w)) * 2
-        vector_count = max(1, round(top_k * vector_w / total_w)) * 2
-        kw_results = _normalize(kw_search.search(query, bm25_count))
-        sem_results = _normalize(store.search(query, vector_count))
+        fetch = top_k * 3
+        kw_results = kw_search.search(query, fetch)
+        sem_results = store.search(query, fetch)
+
         doc_map = {}
-        for r in kw_results:
+        for rank, r in enumerate(kw_results):
             key = _body(r["text"])[:80]
             if key not in doc_map:
-                doc_map[key] = {"text": r["text"], "source": r["source"], "score": r["score"] * bm25_w}
-        for r in sem_results:
+                doc_map[key] = {"text": r["text"], "source": r["source"], "score": 0, "kw": r["score"], "sem": 0}
+            doc_map[key]["score"] += bm25_w / (RRF_K + rank)
+        for rank, r in enumerate(sem_results):
             key = _body(r["text"])[:80]
-            weighted = r["score"] * vector_w
             if key in doc_map:
-                doc_map[key]["score"] += weighted
+                doc_map[key]["sem"] = r["score"]
             else:
-                doc_map[key] = {"text": r["text"], "source": r["source"], "score": weighted}
-        results = sorted(doc_map.values(), key=lambda x: x["score"], reverse=True)[:top_k]
+                doc_map[key] = {"text": r["text"], "source": r["source"], "score": 0, "kw": 0, "sem": r["score"]}
+            doc_map[key]["score"] += vector_w / (RRF_K + rank)
+
+        # Filter: remove semantic-only results with weak cosine scores
+        doc_map = {k: v for k, v in doc_map.items()
+                   if v["kw"] > 0 or v["sem"] >= 0.5}
+
+        results = sorted(doc_map.values(), key=lambda x: x["score"], reverse=True)
+
+    # Dedup: filter out chunks already returned in this session
+    seen_count = 0
+    new_results = []
+    for r in results:
+        key = _body(r["text"])[:80]
+        if key in _seen_keys:
+            seen_count += 1
+        else:
+            _seen_keys.add(key)
+            new_results.append(r)
+        if len(new_results) >= top_k:
+            break
+    results = new_results
 
     if not results:
+        if seen_count > 0:
+            return f"All {seen_count} relevant results have been returned in previous searches. Try different keywords."
         return "No relevant documents found."
-    parts = []
-    for r in results:
-        parts.append(f"[{r['source']}] {r['text']}")
-    return "\n---\n".join(parts)
+
+    output = "\n---\n".join(f"[{r['source']}] {r['text']}" for r in results)
+    if seen_count > 0:
+        output += f"\n---\n({seen_count} results already shown in previous searches, skipped)"
+    return output
 
 TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "search_docs",
-            "description": "Search the local knowledge base. Contains user inputs from LM Studio and Chatbox AI conversations. Use keyword mode for exact term matching, semantic mode for topic/concept search, hybrid mode for balanced results. Search up to 3 times with different keywords/modes.",
+            "description": "Search the local knowledge base. Contains user inputs from LM Studio and Chatbox AI conversations. Use hybrid mode (default) for best results — combines keyword matching and semantic understanding. Only use keyword mode if hybrid misses exact terms, or semantic mode if hybrid misses conceptual matches. Try different queries with hybrid mode for better coverage.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -654,6 +681,7 @@ def main():
             break
         if user_input == "/clear":
             messages = [messages[0]]
+            _seen_keys.clear()
             print("\033[33mHistory cleared.\033[0m")
             continue
         if user_input == "/model":

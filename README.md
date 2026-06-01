@@ -108,7 +108,7 @@ Place JSON files directly in the knowledge directory. No preprocessing needed.
 
 ## MCP Server (LM Studio Integration)
 
-Use as an MCP tool provider inside LM Studio — no separate agent window needed.
+Use as an MCP tool provider inside LM Studio — no separate agent window needed. Supports hybrid search with RRF fusion and session-level deduplication.
 
 ### Setup
 
@@ -145,6 +145,32 @@ Use as an MCP tool provider inside LM Studio — no separate agent window needed
 ```bash
 python mcp_server.py
 ```
+
+### MCP Tools
+
+The server exposes these tools to LM Studio:
+
+| Tool | Description |
+|---|---|
+| `search_history` | Search local knowledge base (hybrid BM25 + semantic, RRF fusion) |
+| `web_search` | Search the web via Tavily API |
+| `clear_history` | Clear search cache for new conversation topic |
+
+## Extract Messages
+
+Unified script to extract messages from LM Studio and Chatbox AI conversations:
+
+```bash
+python tools/extract_messages.py
+```
+
+Auto-scans both directories, outputs to `knowledge/extracted_messages.txt`. Configure at the top of the script:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `INCLUDE_ASSISTANT` | `True` | Extract AI responses too |
+| `MAX_LEN` | `500` | Max characters per message |
+| `MAX_MSGS` | `0` | Max messages per session (0 = unlimited) |
 
 ## How It Works
 

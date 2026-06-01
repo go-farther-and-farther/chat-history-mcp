@@ -35,22 +35,64 @@ if config_path.exists():
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f) or {}
 
-# === Usage logging ===
-LOG_FILE = Path(__file__).parent / "mcp_usage.jsonl"
+# === Session dedup: track returned chunks ===
+_seen_keys: set = set()
 
-def log_usage(tool: str, args: dict, result: str):
-    count = 0
-    if result and "No relevant" not in result and "not available" not in result and "Error" not in result[:10]:
-        count = result.count("---") + 1 if "---" in result else result.count("\n\n") + 1
-    entry = {
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "tool": tool,
-        "args": args,
-        "result_count": count,
-        "result_preview": result[:200]
-    }
+def reset_seen():
+    """Clear seen chunks (call at start of new conversation)."""
+    _seen_keys.clear()
+
+# === Usage logging ===
+LOG_FILE = Path(__file__).parent / "mcp_usage.md"
+
+def log_usage(tool: str, args: dict, result: str, score_details: list = None):
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    time = now.strftime("%H:%M:%S")
+    query = args.get("query", "")
+    mode = args.get("mode", "")
+    score_details = score_details or []
+
+    # Count results
+    is_error = False
+    if result:
+        if "Error" in result[:20] or "not available" in result:
+            is_error = True
+
+    # Build result with full content and scores
+    if is_error:
+        status = f"❌ {result}"
+    elif "No relevant" in result or ("No results" in result):
+        status = "无结果"
+    elif not score_details:
+        # web_search or other tools without score_details: show full result
+        status = f"```\n{result}\n```"
+    else:
+        lines = []
+        for i, item in enumerate(score_details, 1):
+            kw = item.get("kw", 0)
+            sem = item.get("sem", 0)
+            source = item.get("source", "")
+            text = item.get("text", "")
+            lines.append(f"#### [{i}] `{source}` kw={kw:.2f} sem={sem:.2f}")
+            lines.append(f"```\n{text}\n```")
+        status = "\n".join(lines)
+
+    # Add day header if first entry of the day
+    if not LOG_FILE.exists() or f"## {today}" not in LOG_FILE.read_text(encoding="utf-8"):
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 0:
+                f.write("\n")
+            f.write(f"## {today}\n\n")
+
     with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.write(f"### {time} `{tool}`\n\n")
+        if query:
+            f.write(f"- **查询**: {query}")
+            if mode:
+                f.write(f"  `{mode}`")
+            f.write("\n\n")
+        f.write(f"{status}\n\n")
 
 # === Knowledge base ===
 from agent import VectorStore, BM25Search, cfg
@@ -94,42 +136,80 @@ def _normalize(results):
     return results
 
 
-def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
-    """Search the local knowledge base. Modes: hybrid, keyword, semantic."""
+def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
+    """Search the local knowledge base. Returns (result_str, score_details)."""
     top_k = max(1, min(top_k, 30))
+    RRF_K = 5  # RRF constant, smaller = more weight on top ranks
 
     def _body(t): return t.split("\n", 1)[-1] if "\n" in t else t
 
     if mode == "keyword":
         results = kw_search.search(query, top_k)
+        scores = [r["score"] for r in results]
+        lo, hi = min(scores), max(scores) if scores else (0, 1)
+        score_details = [{"source": r["source"], "text": r["text"], "kw": (r["score"] - lo) / (hi - lo) if hi > lo else 1.0, "sem": 0} for r in results]
     elif mode == "semantic":
         results = store.search(query, top_k)
+        scores = [r["score"] for r in results]
+        lo, hi = min(scores), max(scores) if scores else (0, 1)
+        score_details = [{"source": r["source"], "text": r["text"], "kw": 0, "sem": (r["score"] - lo) / (hi - lo) if hi > lo else 1.0} for r in results]
     else:
+        # Reciprocal Rank Fusion: score = Σ (weight / (k + rank))
         bm25_w = cfg.get("bm25_weight", 1)
         vector_w = cfg.get("vector_weight", 1)
-        total_w = bm25_w + vector_w
-        bm25_count = max(1, round(top_k * bm25_w / total_w)) * 2
-        vector_count = max(1, round(top_k * vector_w / total_w)) * 2
-        kw_results = _normalize(kw_search.search(query, bm25_count))
-        sem_results = _normalize(store.search(query, vector_count))
+        fetch = top_k * 3  # fetch extra to compensate for dedup
+        kw_results = kw_search.search(query, fetch)
+        sem_results = store.search(query, fetch)
+
         doc_map = {}
-        for r in kw_results:
+        for rank, r in enumerate(kw_results):
             key = _body(r["text"])[:80]
             if key not in doc_map:
-                doc_map[key] = {"text": r["text"], "source": r["source"], "score": r["score"] * bm25_w}
-        for r in sem_results:
+                doc_map[key] = {"text": r["text"], "source": r["source"], "kw": r["score"], "sem": 0, "rrf": 0}
+            doc_map[key]["rrf"] += bm25_w / (RRF_K + rank)
+
+        for rank, r in enumerate(sem_results):
             key = _body(r["text"])[:80]
-            weighted = r["score"] * vector_w
             if key in doc_map:
-                doc_map[key]["score"] += weighted
+                doc_map[key]["sem"] = r["score"]
             else:
-                doc_map[key] = {"text": r["text"], "source": r["source"], "score": weighted}
-        results = sorted(doc_map.values(), key=lambda x: x["score"], reverse=True)[:top_k]
+                doc_map[key] = {"text": r["text"], "source": r["source"], "kw": 0, "sem": r["score"], "rrf": 0}
+            doc_map[key]["rrf"] += vector_w / (RRF_K + rank)
+
+        # Filter: remove semantic-only results with weak cosine scores
+        doc_map = {k: v for k, v in doc_map.items()
+                   if v["kw"] > 0 or v["sem"] >= 0.5}
+
+        results = sorted(doc_map.values(), key=lambda x: x["rrf"], reverse=True)
+        score_details = [{"source": r["source"], "text": r["text"], "kw": r["kw"], "sem": r["sem"]} for r in results]
+
+    # Dedup: filter out chunks already returned in this session
+    seen_count = 0
+    new_results = []
+    new_sd = []
+    for r, sd in zip(results, score_details):
+        key = _body(sd["text"])[:80]
+        if key in _seen_keys:
+            seen_count += 1
+        else:
+            _seen_keys.add(key)
+            new_results.append(r)
+            new_sd.append(sd)
+        if len(new_results) >= top_k:
+            break
+    results, score_details = new_results, new_sd
 
     if not results:
-        return "No relevant documents found."
+        if seen_count > 0:
+            return f"All {seen_count} relevant results have been returned in previous searches. Try different keywords.", []
+        return "No relevant documents found.", []
+
+    if seen_count > 0:
+        note = f"\n---\n({seen_count} results already shown in previous searches, skipped)"
+        parts = [f"[{r['source']}] {r['text']}" for r in results]
+        return "\n---\n".join(parts) + note, score_details
     parts = [f"[{r['source']}] {r['text']}" for r in results]
-    return "\n---\n".join(parts)
+    return "\n---\n".join(parts), score_details
 
 
 def web_search(query: str, max_results: int = 5) -> str:
@@ -165,9 +245,11 @@ async def list_tools():
             description=(
                 "Search the local knowledge base containing user inputs from "
                 "LM Studio and Chatbox AI conversations. Returns relevant text chunks "
-                "with topic headers. Use keyword mode for exact term matching, "
-                "semantic mode for topic/concept search, hybrid mode for balanced results. "
-                "Search up to 3 times with different keywords and modes for better coverage."
+                "with topic headers. Use hybrid mode (default) for best results — "
+                "it combines keyword matching and semantic understanding. "
+                "Only use keyword mode if hybrid misses exact terms, "
+                "or semantic mode if hybrid misses conceptual matches. "
+                "Try different queries with hybrid mode for better coverage."
             ),
             inputSchema={
                 "type": "object",
@@ -199,14 +281,28 @@ async def list_tools():
                 }
             )
         )
+    tools.append(
+        Tool(
+            name="clear_history",
+            description=(
+                "Clear the search history cache. Call this at the start of a new "
+                "conversation topic so previously returned results can appear again."
+            ),
+            inputSchema={"type": "object", "properties": {}}
+        )
+    )
     return tools
 
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict):
+    score_details = []
     try:
-        if name == "search_history":
-            result = search_history(
+        if name == "clear_history":
+            reset_seen()
+            result = "Search history cleared."
+        elif name == "search_history":
+            result, score_details = search_history(
                 arguments.get("query", ""),
                 arguments.get("top_k", 10),
                 arguments.get("mode", "hybrid")
@@ -220,7 +316,8 @@ async def call_tool(name: str, arguments: dict):
             raise ValueError(f"Unknown tool: {name}")
     except Exception as e:
         result = f"Error: {e}"
-    log_usage(name, arguments, result)
+        score_details = []
+    log_usage(name, arguments, result, score_details)
     return [TextContent(type="text", text=result)]
 
 

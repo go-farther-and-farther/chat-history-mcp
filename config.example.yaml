@@ -14,7 +14,7 @@ embed_model: "text-embedding-bge-small-zh-v1.5"
 knowledge_dir: "knowledge"
 
 # RAG chunking
-chunk_size: 400
+chunk_size: 500
 chunk_overlap: 50
 include_assistant: false  # true = index AI responses too, false = user input only
 

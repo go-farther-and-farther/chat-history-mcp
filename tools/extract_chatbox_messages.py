@@ -1,21 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Extract user messages from Chatbox AI export file for local AI analysis."""
+"""Extract messages from Chatbox AI export file for local AI analysis."""
 
 import json
 import sys
 from datetime import datetime
 from pathlib import Path
 
-EXPORT_DIR = Path(__file__).parent.parent / "knowledge"
-MAX_LEN = 200
+# ========== 可自定义参数 ==========
+EXPORT_DIR = Path(__file__).parent.parent / "knowledge"   # 导出文件所在目录
+OUTPUT_DIR = Path(__file__).parent.parent / "knowledge"   # 输出目录
+INCLUDE_ASSISTANT = True   # True = 同时提取 AI 回答, False = 只提取用户消息
+MAX_LEN = 200               # 单条消息最大字符数（超出截断）
+MAX_MSGS = 0                # 每个会话最多计入的消息数, 0 = 不限制
+# ==================================
 
 
 def truncate(text, max_len):
     if len(text) <= max_len:
         return text
-    if len(text) > 200:
-        return text[:100] + f"...{len(text) - 100} chars..." + text[-200:]
-    return text[:max_len] + f"+{len(text) - max_len}"
+    half = max_len // 2
+    return text[:half] + f"...{len(text) - max_len} chars..." + text[-half:]
 
 
 def fmt_ts(ts):
@@ -40,7 +44,7 @@ def extract_text(msg):
     return msg.get("content", "")
 
 
-def extract_user_messages(data):
+def extract_messages(data):
     results = []
     sessions = data.get("chat-sessions-list", [])
 
@@ -54,17 +58,21 @@ def extract_user_messages(data):
             continue
 
         messages = session_data.get("messages", [])
-        user_msgs = []
+        msgs = []
         for msg in messages:
-            if msg.get("role") != "user":
-                continue
-            text = extract_text(msg).strip()
-            if text:
-                ts = fmt_ts(msg.get("timestamp"))
-                user_msgs.append((ts, truncate(text, MAX_LEN)))
+            role = msg.get("role")
+            if role == "user" or (role == "assistant" and INCLUDE_ASSISTANT):
+                text = extract_text(msg).strip()
+                if text:
+                    ts = fmt_ts(msg.get("timestamp"))
+                    tag = "User" if role == "user" else "AI"
+                    msgs.append((ts, tag, truncate(text, MAX_LEN)))
 
-        if user_msgs:
-            results.append({"name": name, "messages": user_msgs})
+        if MAX_MSGS > 0:
+            msgs = msgs[:MAX_MSGS]
+
+        if msgs:
+            results.append({"name": name, "messages": msgs})
 
     return results
 
@@ -89,24 +97,29 @@ def main():
     with open(filepath, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    sessions = extract_user_messages(data)
+    sessions = extract_messages(data)
 
-    output_file = Path(__file__).parent.parent / "knowledge" / "extracted_user_messages.txt"
+    output_file = OUTPUT_DIR / "extracted_user_messages.txt"
     total_msgs = 0
     with open(output_file, "w", encoding="utf-8") as out:
         for s in sessions:
             out.write(f"=== {s['name']} ===\n")
             last_ts = None
-            for i, (ts, msg) in enumerate(s["messages"], 1):
+            for i, (ts, tag, msg) in enumerate(s["messages"], 1):
                 if ts and ts != last_ts:
                     out.write(f"{ts}\n")
                     last_ts = ts
-                out.write(f"{i} {msg}\n")
+                if INCLUDE_ASSISTANT:
+                    out.write(f"{i} [{tag}] {msg}\n")
+                else:
+                    out.write(f"{i} {msg}\n")
             out.write("\n")
             total_msgs += len(s["messages"])
 
+    mode = "user+AI" if INCLUDE_ASSISTANT else "user only"
+    limit = f", max {MAX_MSGS}/session" if MAX_MSGS > 0 else ""
     print(f"Sessions: {len(sessions)}")
-    print(f"User messages: {total_msgs}")
+    print(f"Messages: {total_msgs} ({mode}{limit}, truncated: {MAX_LEN} chars)")
     print(f"Output: {output_file}")
 
 

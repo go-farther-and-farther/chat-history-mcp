@@ -1,21 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Extract user messages from LM Studio conversation files for local AI analysis."""
+"""Extract messages from LM Studio conversation files for local AI analysis."""
 
 import json
 import sys
 from datetime import datetime
 from pathlib import Path
 
-CONV_DIR = Path.home() / ".lmstudio" / "conversations"
-MAX_LEN = 200
+# ========== 可自定义参数 ==========
+CONV_DIR = Path.home() / ".lmstudio" / "conversations"  # 对话文件目录
+OUTPUT_DIR = Path(__file__).parent.parent / "knowledge"   # 输出目录
+INCLUDE_ASSISTANT = True   # True = 同时提取 AI 回答, False = 只提取用户消息
+MAX_LEN = 500               # 单条消息最大字符数（超出截断）
+MAX_MSGS = 0                # 每个会话最多计入的消息数, 0 = 不限制
+# ==================================
 
 
 def truncate(text, max_len):
     if len(text) <= max_len:
         return text
-    if len(text) > 200:
-        return text[:100] + f"...{len(text) - 100} chars..." + text[-200:]
-    return text[:max_len] + f"+{len(text) - max_len}"
+    half = max_len // 2
+    return text[:half] + f"...{len(text) - max_len} chars..." + text[-half:]
 
 
 def fmt_ts(ts):
@@ -37,7 +41,7 @@ def extract_text(content):
     return ""
 
 
-def extract_user_messages(filepath, root_dir):
+def extract_messages(filepath, root_dir):
     with open(filepath, "r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -46,20 +50,24 @@ def extract_user_messages(filepath, root_dir):
     rel = filepath.parent.relative_to(root_dir)
     folder = str(rel) if str(rel) != "." else ""
     messages = data.get("messages", [])
-    user_msgs = []
+    result = []
 
     for msg in messages:
         versions = msg.get("versions", [])
         if not versions:
             continue
         v = versions[0]
-        if v.get("role") != "user":
-            continue
-        text = extract_text(v.get("content", "")).strip()
-        if text:
-            user_msgs.append(truncate(text, MAX_LEN))
+        role = v.get("role")
+        if role == "user" or (role == "assistant" and INCLUDE_ASSISTANT):
+            text = extract_text(v.get("content", "")).strip()
+            if text:
+                tag = "User" if role == "user" else "AI"
+                result.append((tag, truncate(text, MAX_LEN)))
 
-    return name, created, user_msgs, folder
+    if MAX_MSGS > 0:
+        result = result[:MAX_MSGS]
+
+    return name, created, result, folder
 
 
 def main():
@@ -70,27 +78,32 @@ def main():
 
     print(f"Found {len(files)} conversations")
 
-    output_file = Path(__file__).parent.parent / "knowledge" / "extracted_lmstudio_messages.txt"
+    output_file = OUTPUT_DIR / "extracted_lmstudio_messages.txt"
     total_msgs = 0
     sessions_count = 0
 
     with open(output_file, "w", encoding="utf-8") as out:
         for f in files:
             try:
-                name, created, user_msgs, folder = extract_user_messages(f, CONV_DIR)
-                if user_msgs:
+                name, created, msgs, folder = extract_messages(f, CONV_DIR)
+                if msgs:
                     header = f"{folder}/{name}" if folder else name
                     out.write(f"=== {header} {created} ===\n")
-                    for i, msg in enumerate(user_msgs, 1):
-                        out.write(f"{i} {msg}\n")
+                    for i, (tag, msg) in enumerate(msgs, 1):
+                        if INCLUDE_ASSISTANT:
+                            out.write(f"{i} [{tag}] {msg}\n")
+                        else:
+                            out.write(f"{i} {msg}\n")
                     out.write("\n")
-                    total_msgs += len(user_msgs)
+                    total_msgs += len(msgs)
                     sessions_count += 1
             except Exception as e:
                 print(f"  Error: {f.name}: {e}")
 
-    print(f"Sessions with messages: {sessions_count}")
-    print(f"User messages: {total_msgs} (truncated: {MAX_LEN} chars)")
+    mode = "user+AI" if INCLUDE_ASSISTANT else "user only"
+    limit = f", max {MAX_MSGS}/session" if MAX_MSGS > 0 else ""
+    print(f"Sessions: {sessions_count}")
+    print(f"Messages: {total_msgs} ({mode}{limit}, truncated: {MAX_LEN} chars)")
     print(f"Output: {output_file}")
 
 

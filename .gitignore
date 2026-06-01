@@ -1,7 +1,13 @@
+# Logs
+mcp_usage.md
+mcp_usage.jsonl
+
 # Knowledge base (may contain personal data)
 knowledge/*.txt
 knowledge/*.md
 knowledge/*.json
+knowledge/chatbox/
+knowledge/lmstudio/
 knowledge/.rag_cache/
 
 # Config (user-specific)
