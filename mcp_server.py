@@ -52,29 +52,19 @@ if config_path.exists():
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f) or {}
 
-# === Knowledge base (lazy load) ===
-store = None
-kw_search = None
-_kb_loaded = False
+# === Knowledge base ===
+from agent import VectorStore, BM25Search, cfg
 
-cfg = {}
+log("[MCP] Loading knowledge base...")
+store = VectorStore()
+kw_search = BM25Search()
 
-def _ensure_kb():
-    global store, kw_search, cfg, _kb_loaded
-    if _kb_loaded:
-        return
-    _kb_loaded = True
-    from agent import VectorStore, BM25Search, cfg as agent_cfg
-    cfg = agent_cfg
-    log("[MCP] Loading knowledge base...")
-    store = VectorStore()
-    kw_search = BM25Search()
-    if cfg["knowledge_dir"].exists():
-        store.load()
-        kw_search.load(store)
-        log(f"[MCP] Loaded {len(store.chunks)} chunks")
-    else:
-        log(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}")
+if cfg["knowledge_dir"].exists():
+    store.load()
+    kw_search.load(store)
+    log(f"[MCP] Loaded {len(store.chunks)} chunks")
+else:
+    log(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}")
 
 # === Tavily web search ===
 tavily_key = config.get("tavily_api_key", os.environ.get("TAVILY_API_KEY", ""))
@@ -107,7 +97,6 @@ def _normalize(results):
 def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
     """Search the local knowledge base. Modes: hybrid, keyword, semantic.
     Returns (text, meta) where meta has scores and counts."""
-    _ensure_kb()
     top_k = max(1, min(top_k, 30))
 
     def _body(t): return t.split("\n", 1)[-1] if "\n" in t else t
