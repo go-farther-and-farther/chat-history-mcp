@@ -21,24 +21,7 @@ if sys.platform == "win32":
     if stderr:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-def log(msg):
-    print(msg, file=sys.stderr, flush=True)
-
-LOG_FILE = Path(__file__).parent / "mcp_usage.jsonl"
-
-def log_usage(tool: str, args: dict, result: str, meta: dict = None):
-    entry = {
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "tool": tool,
-        "args": args,
-        "result_preview": result[:200]
-    }
-    if meta:
-        entry["meta"] = meta
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-log("[MCP] Starting server...")
+print("[MCP] Starting server...", flush=True)
 
 import yaml
 from mcp.server import Server
@@ -52,19 +35,36 @@ if config_path.exists():
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f) or {}
 
+# === Usage logging ===
+LOG_FILE = Path(__file__).parent / "mcp_usage.jsonl"
+
+def log_usage(tool: str, args: dict, result: str):
+    count = 0
+    if result and "No relevant" not in result and "not available" not in result and "Error" not in result[:10]:
+        count = result.count("---") + 1 if "---" in result else result.count("\n\n") + 1
+    entry = {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tool": tool,
+        "args": args,
+        "result_count": count,
+        "result_preview": result[:200]
+    }
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
 # === Knowledge base ===
 from agent import VectorStore, BM25Search, cfg
 
-log("[MCP] Loading knowledge base...")
+print("[MCP] Loading knowledge base...", flush=True)
 store = VectorStore()
 kw_search = BM25Search()
 
 if cfg["knowledge_dir"].exists():
     store.load()
     kw_search.load(store)
-    log(f"[MCP] Loaded {len(store.chunks)} chunks")
+    print(f"[MCP] Loaded {len(store.chunks)} chunks", flush=True)
 else:
-    log(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}")
+    print(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}", flush=True)
 
 # === Tavily web search ===
 tavily_key = config.get("tavily_api_key", os.environ.get("TAVILY_API_KEY", ""))
@@ -73,11 +73,11 @@ if tavily_key:
     try:
         from tavily import TavilyClient
         tavily_client = TavilyClient(api_key=tavily_key)
-        log("[MCP] Tavily web search enabled")
+        print("[MCP] Tavily web search enabled", flush=True)
     except ImportError:
-        log("[MCP] tavily-python not installed, web search disabled")
+        print("[MCP] tavily-python not installed, web search disabled", flush=True)
 else:
-    log("[MCP] No tavily_api_key in config, web search disabled")
+    print("[MCP] No tavily_api_key in config, web search disabled", flush=True)
 
 
 def _normalize(results):
@@ -94,9 +94,8 @@ def _normalize(results):
     return results
 
 
-def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
-    """Search the local knowledge base. Modes: hybrid, keyword, semantic.
-    Returns (text, meta) where meta has scores and counts."""
+def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
+    """Search the local knowledge base. Modes: hybrid, keyword, semantic."""
     top_k = max(1, min(top_k, 30))
 
     def _body(t): return t.split("\n", 1)[-1] if "\n" in t else t
@@ -128,42 +127,30 @@ def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
         results = sorted(doc_map.values(), key=lambda x: x["score"], reverse=True)[:top_k]
 
     if not results:
-        return "No relevant documents found.", {"count": 0, "top_score": 0, "avg_score": 0, "sources": []}
-
-    scores = [r["score"] for r in results]
-    sources = list(set(r["source"] for r in results))
-    meta = {
-        "count": len(results),
-        "top_score": round(max(scores), 3),
-        "avg_score": round(sum(scores) / len(scores), 3),
-        "sources": sources
-    }
+        return "No relevant documents found."
     parts = [f"[{r['source']}] {r['text']}" for r in results]
-    return "\n---\n".join(parts), meta
+    return "\n---\n".join(parts)
 
 
-def web_search(query: str, max_results: int = 5) -> tuple:
-    """Search the web via Tavily. Returns (text, meta)."""
+def web_search(query: str, max_results: int = 5) -> str:
+    """Search the web via Tavily."""
     if not tavily_client:
-        return "Web search not available. Set tavily_api_key in config.yaml.", {"count": 0}
+        return "Web search not available. Set tavily_api_key in config.yaml."
     max_results = max(1, min(max_results, 10))
     try:
         response = tavily_client.search(query, max_results=max_results)
         results = response.get("results", [])
         if not results:
-            return "No results found.", {"count": 0}
+            return "No results found."
         parts = []
-        urls = []
         for i, r in enumerate(results, 1):
             title = r.get("title", "")
             snippet = r.get("content", "")
             url = r.get("url", "")
-            urls.append(url)
             parts.append(f"{i}. {title}\n   {snippet}\n   {url}")
-        meta = {"count": len(results), "urls": urls}
-        return "\n\n".join(parts), meta
+        return "\n\n".join(parts)
     except Exception as e:
-        return f"Search error: {e}", {"count": 0, "error": str(e)}
+        return f"Search error: {e}"
 
 
 # === MCP Server ===
@@ -180,8 +167,7 @@ async def list_tools():
                 "LM Studio and Chatbox AI conversations. Returns relevant text chunks "
                 "with topic headers. Use keyword mode for exact term matching, "
                 "semantic mode for topic/concept search, hybrid mode for balanced results. "
-                "Search up to 3 times with different keywords and modes for better coverage. "
-                "IMPORTANT: When the user asks you to search, call this tool immediately without analyzing the search intent. Think carefully only when composing your answer from the results."
+                "Search up to 3 times with different keywords and modes for better coverage."
             ),
             inputSchema={
                 "type": "object",
@@ -218,16 +204,15 @@ async def list_tools():
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict):
-    meta = None
     try:
         if name == "search_history":
-            result, meta = search_history(
+            result = search_history(
                 arguments.get("query", ""),
                 arguments.get("top_k", 10),
                 arguments.get("mode", "hybrid")
             )
         elif name == "web_search":
-            result, meta = web_search(
+            result = web_search(
                 arguments.get("query", ""),
                 arguments.get("max_results", 5)
             )
@@ -235,12 +220,12 @@ async def call_tool(name: str, arguments: dict):
             raise ValueError(f"Unknown tool: {name}")
     except Exception as e:
         result = f"Error: {e}"
-    log_usage(name, arguments, result, meta)
+    log_usage(name, arguments, result)
     return [TextContent(type="text", text=result)]
 
 
 async def main():
-    log("[MCP] Server ready, waiting for connections...")
+    print("[MCP] Server ready, waiting for connections...", flush=True)
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

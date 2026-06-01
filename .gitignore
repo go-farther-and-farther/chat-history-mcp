@@ -4,9 +4,8 @@ knowledge/*.md
 knowledge/*.json
 knowledge/.rag_cache/
 
-# Config and logs (user-specific)
+# Config (user-specific)
 config.yaml
-mcp_usage.jsonl
 
 # llama.cpp binaries (download separately)
 llama-*/
