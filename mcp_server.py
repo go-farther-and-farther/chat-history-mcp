@@ -11,15 +11,31 @@ Usage:
 
 import os
 import sys
+import json
+from datetime import datetime
 from pathlib import Path
 
 if sys.platform == "win32":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     stderr = getattr(sys.stderr, "reconfigure", None)
     if stderr:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-print("[MCP] Starting server...", flush=True)
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+LOG_FILE = Path(__file__).parent / "mcp_usage.jsonl"
+
+def log_usage(tool: str, args: dict, result: str):
+    entry = {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tool": tool,
+        "args": args,
+        "result_preview": result[:200]
+    }
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+log("[MCP] Starting server...")
 
 import yaml
 from mcp.server import Server
@@ -36,16 +52,16 @@ if config_path.exists():
 # === Knowledge base ===
 from agent import VectorStore, BM25Search, cfg
 
-print("[MCP] Loading knowledge base...", flush=True)
+log("[MCP] Loading knowledge base...")
 store = VectorStore()
 kw_search = BM25Search()
 
 if cfg["knowledge_dir"].exists():
     store.load()
     kw_search.load(store)
-    print(f"[MCP] Loaded {len(store.chunks)} chunks", flush=True)
+    log(f"[MCP] Loaded {len(store.chunks)} chunks")
 else:
-    print(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}", flush=True)
+    log(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}")
 
 # === Tavily web search ===
 tavily_key = config.get("tavily_api_key", os.environ.get("TAVILY_API_KEY", ""))
@@ -54,11 +70,11 @@ if tavily_key:
     try:
         from tavily import TavilyClient
         tavily_client = TavilyClient(api_key=tavily_key)
-        print("[MCP] Tavily web search enabled", flush=True)
+        log("[MCP] Tavily web search enabled")
     except ImportError:
-        print("[MCP] tavily-python not installed, web search disabled", flush=True)
+        log("[MCP] tavily-python not installed, web search disabled")
 else:
-    print("[MCP] No tavily_api_key in config, web search disabled", flush=True)
+    log("[MCP] No tavily_api_key in config, web search disabled")
 
 
 def _normalize(results):
@@ -202,11 +218,12 @@ async def call_tool(name: str, arguments: dict):
             raise ValueError(f"Unknown tool: {name}")
     except Exception as e:
         result = f"Error: {e}"
+    log_usage(name, arguments, result)
     return [TextContent(type="text", text=result)]
 
 
 async def main():
-    print("[MCP] Server ready, waiting for connections...", flush=True)
+    log("[MCP] Server ready, waiting for connections...")
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

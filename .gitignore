@@ -1,0 +1,38 @@
+# Knowledge base (may contain personal data)
+knowledge/*.txt
+knowledge/*.md
+knowledge/*.json
+knowledge/.rag_cache/
+
+# Config and logs (user-specific)
+config.yaml
+mcp_usage.jsonl
+
+# llama.cpp binaries (download separately)
+llama-*/
+*.bat
+*.lnk
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
