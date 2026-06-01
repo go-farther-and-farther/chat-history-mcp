@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     stderr = getattr(sys.stderr, "reconfigure", None)
     if stderr:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
