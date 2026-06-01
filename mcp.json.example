@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "local-knowledge-base": {
+      "command": "python",
+      "args": ["D:/path/to/local-ai-agent/mcp_server.py"],
+      "env": {}
+    }
+  }
+}
