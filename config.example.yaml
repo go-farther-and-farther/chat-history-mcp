@@ -21,6 +21,10 @@ include_assistant: false  # true = index AI responses too, false = user input on
 # Search
 top_k: 3
 max_iterations: 3
+
+# Auto-extract conversations on MCP startup
+# Set to false to skip extraction (useful if you only use manual txt/md files)
+auto_extract: true
 vector_weight: 1    # weight for semantic search scores
 bm25_weight: 1      # weight for BM25 keyword search scores
 

@@ -44,8 +44,10 @@ def reset_seen():
 
 # === Usage logging ===
 LOG_FILE = Path(__file__).parent / "mcp_usage.md"
+_last_log_date = ""  # cache last logged date to avoid re-reading file
 
 def log_usage(tool: str, args: dict, result: str, score_details: list = None):
+    global _last_log_date
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
     time = now.strftime("%H:%M:%S")
@@ -65,7 +67,6 @@ def log_usage(tool: str, args: dict, result: str, score_details: list = None):
     elif "No relevant" in result or ("No results" in result):
         status = "无结果"
     elif not score_details:
-        # web_search or other tools without score_details: show full result
         status = f"```\n{result}\n```"
     else:
         lines = []
@@ -79,7 +80,8 @@ def log_usage(tool: str, args: dict, result: str, score_details: list = None):
         status = "\n".join(lines)
 
     # Add day header if first entry of the day
-    if not LOG_FILE.exists() or f"## {today}" not in LOG_FILE.read_text(encoding="utf-8"):
+    if today != _last_log_date:
+        _last_log_date = today
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             if LOG_FILE.exists() and LOG_FILE.stat().st_size > 0:
                 f.write("\n")
@@ -97,7 +99,20 @@ def log_usage(tool: str, args: dict, result: str, score_details: list = None):
 # === Knowledge base ===
 from agent import VectorStore, BM25Search, cfg
 
+def _auto_extract():
+    """Run extract_messages before loading knowledge base (if enabled)."""
+    if not config.get("auto_extract", True):
+        return
+    try:
+        from tools.extract_messages import main as extract_messages
+        print("[MCP] Auto-extracting conversations...", flush=True)
+        extract_messages()
+    except Exception as e:
+        print(f"[MCP] Auto-extract skipped: {e}", flush=True)
+
 print("[MCP] Loading knowledge base...", flush=True)
+_auto_extract()
+
 store = VectorStore()
 kw_search = BM25Search()
 
@@ -120,20 +135,6 @@ if tavily_key:
         print("[MCP] tavily-python not installed, web search disabled", flush=True)
 else:
     print("[MCP] No tavily_api_key in config, web search disabled", flush=True)
-
-
-def _normalize(results):
-    if not results:
-        return results
-    scores = [r["score"] for r in results]
-    min_s, max_s = min(scores), max(scores)
-    if max_s == min_s:
-        for r in results:
-            r["score"] = 1.0
-    else:
-        for r in results:
-            r["score"] = (r["score"] - min_s) / (max_s - min_s)
-    return results
 
 
 def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
