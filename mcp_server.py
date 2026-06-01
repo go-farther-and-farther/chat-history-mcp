@@ -25,13 +25,15 @@ def log(msg):
 
 LOG_FILE = Path(__file__).parent / "mcp_usage.jsonl"
 
-def log_usage(tool: str, args: dict, result: str):
+def log_usage(tool: str, args: dict, result: str, meta: dict = None):
     entry = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "tool": tool,
         "args": args,
         "result_preview": result[:200]
     }
+    if meta:
+        entry["meta"] = meta
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -91,8 +93,9 @@ def _normalize(results):
     return results
 
 
-def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
-    """Search the local knowledge base. Modes: hybrid, keyword, semantic."""
+def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> tuple:
+    """Search the local knowledge base. Modes: hybrid, keyword, semantic.
+    Returns (text, meta) where meta has scores and counts."""
     top_k = max(1, min(top_k, 30))
 
     def _body(t): return t.split("\n", 1)[-1] if "\n" in t else t
@@ -124,30 +127,42 @@ def search_history(query: str, top_k: int = 10, mode: str = "hybrid") -> str:
         results = sorted(doc_map.values(), key=lambda x: x["score"], reverse=True)[:top_k]
 
     if not results:
-        return "No relevant documents found."
+        return "No relevant documents found.", {"count": 0, "top_score": 0, "avg_score": 0, "sources": []}
+
+    scores = [r["score"] for r in results]
+    sources = list(set(r["source"] for r in results))
+    meta = {
+        "count": len(results),
+        "top_score": round(max(scores), 3),
+        "avg_score": round(sum(scores) / len(scores), 3),
+        "sources": sources
+    }
     parts = [f"[{r['source']}] {r['text']}" for r in results]
-    return "\n---\n".join(parts)
+    return "\n---\n".join(parts), meta
 
 
-def web_search(query: str, max_results: int = 5) -> str:
-    """Search the web via Tavily."""
+def web_search(query: str, max_results: int = 5) -> tuple:
+    """Search the web via Tavily. Returns (text, meta)."""
     if not tavily_client:
-        return "Web search not available. Set tavily_api_key in config.yaml."
+        return "Web search not available. Set tavily_api_key in config.yaml.", {"count": 0}
     max_results = max(1, min(max_results, 10))
     try:
         response = tavily_client.search(query, max_results=max_results)
         results = response.get("results", [])
         if not results:
-            return "No results found."
+            return "No results found.", {"count": 0}
         parts = []
+        urls = []
         for i, r in enumerate(results, 1):
             title = r.get("title", "")
             snippet = r.get("content", "")
             url = r.get("url", "")
+            urls.append(url)
             parts.append(f"{i}. {title}\n   {snippet}\n   {url}")
-        return "\n\n".join(parts)
+        meta = {"count": len(results), "urls": urls}
+        return "\n\n".join(parts), meta
     except Exception as e:
-        return f"Search error: {e}"
+        return f"Search error: {e}", {"count": 0, "error": str(e)}
 
 
 # === MCP Server ===
@@ -202,15 +217,16 @@ async def list_tools():
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict):
+    meta = None
     try:
         if name == "search_history":
-            result = search_history(
+            result, meta = search_history(
                 arguments.get("query", ""),
                 arguments.get("top_k", 10),
                 arguments.get("mode", "hybrid")
             )
         elif name == "web_search":
-            result = web_search(
+            result, meta = web_search(
                 arguments.get("query", ""),
                 arguments.get("max_results", 5)
             )
@@ -218,7 +234,7 @@ async def call_tool(name: str, arguments: dict):
             raise ValueError(f"Unknown tool: {name}")
     except Exception as e:
         result = f"Error: {e}"
-    log_usage(name, arguments, result)
+    log_usage(name, arguments, result, meta)
     return [TextContent(type="text", text=result)]
 
 
