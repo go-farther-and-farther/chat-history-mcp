@@ -57,21 +57,24 @@ store = None
 kw_search = None
 _kb_loaded = False
 
+cfg = {}
+
 def _ensure_kb():
-    global store, kw_search, _kb_loaded
+    global store, kw_search, cfg, _kb_loaded
     if _kb_loaded:
         return
     _kb_loaded = True
     from agent import VectorStore, BM25Search, cfg as agent_cfg
+    cfg = agent_cfg
     log("[MCP] Loading knowledge base...")
     store = VectorStore()
     kw_search = BM25Search()
-    if agent_cfg["knowledge_dir"].exists():
+    if cfg["knowledge_dir"].exists():
         store.load()
         kw_search.load(store)
         log(f"[MCP] Loaded {len(store.chunks)} chunks")
     else:
-        log(f"[MCP] Knowledge dir not found: {agent_cfg['knowledge_dir']}")
+        log(f"[MCP] Knowledge dir not found: {cfg['knowledge_dir']}")
 
 # === Tavily web search ===
 tavily_key = config.get("tavily_api_key", os.environ.get("TAVILY_API_KEY", ""))
